@@ -11,7 +11,7 @@
       field-account-exposure.csv, or from -SubscriptionId.
     - Queries Azure Resource Graph once per batch of subscriptions (fast, no per-VM calls).
     - Classifies each VM size into one of 20 affected families:
-        v1: Bv1, D, Ds, F, Fs, G, Gs, Ls, NP, HC
+        v1: B, D, Ds, F, Fs, G, Gs, Ls, NP, HC   (B = the original B-series, also called Bv1)
         v2: Av2, Amv2, Dv2, Dsv2, Fsv2, Lsv2
         v3: Dv3, Dsv3, Ev3, Esv3
     - Reports each VM's availability zone as Azure shows it (the zone seen in the portal).
@@ -47,7 +47,7 @@ param(
     [string[]] $SubscriptionId,
 
     # Restrict to these families (e.g. Dsv2,Fsv2). Default: every affected family in $FamilyMap
-    # (v1: Bv1, D, Ds, F, Fs, G, Gs, Ls, NP, HC; v2: Av2, Amv2, Dv2, Dsv2, Fsv2, Lsv2;
+    # (v1: B, D, Ds, F, Fs, G, Gs, Ls, NP, HC; v2: Av2, Amv2, Dv2, Dsv2, Fsv2, Lsv2;
     #  v3: Dv3, Dsv3, Ev3, Esv3), searched across every subscription in scope.
     [string[]] $Family,
 
@@ -85,7 +85,7 @@ $ErrorActionPreference = 'Stop'
 # Add rows here to cover more families. Order matters only for readability; patterns are exclusive.
 $FamilyMap = [ordered]@{
     # ---- v1 ----
-    'Bv1'  = @{ Gen = 'V1'; Regex = '^standard_b\d+(ls|s|ms)$' }                      # Standard_B2ms, B1ls
+    'B'    = @{ Gen = 'V1'; Regex = '^standard_b\d+(ls|s|ms)$' }                      # Standard_B1ls, B1s, B2ms (B-series v1; Bv2 sizes end in _v2 and are excluded)
     'D'    = @{ Gen = 'V1'; Regex = '^standard_d\d+$' }                               # Standard_D4, D13
     'Ds'   = @{ Gen = 'V1'; Regex = '^standard_ds\d+$' }                              # Standard_DS3
     'F'    = @{ Gen = 'V1'; Regex = '^standard_f\d+$' }                               # Standard_F8
@@ -109,6 +109,9 @@ $FamilyMap = [ordered]@{
     'Esv3' = @{ Gen = 'V3'; Regex = '^standard_e\d+(-\d+)?i?s_v3$' }                  # Standard_E16s_v3, E32-8s_v3
 }
 #endregion
+
+# Alternate names accepted in the CSV SKU column or -Family, mapped to the name used above.
+$FamilyAlias = @{ 'bv1' = 'B' }
 
 # =============================================================================================
 # SECTION 2 - HELPER FUNCTIONS
@@ -140,8 +143,11 @@ $subs = @($SubscriptionId) + @($csvRows | ForEach-Object { $_.Subscription }) |
         Where-Object { $_ } | ForEach-Object { $_.Trim().ToLower() } | Sort-Object -Unique
 if (-not $subs) { throw 'Supply -InputCsv and/or -SubscriptionId.' }
 
-# 3c. Decide which families to search. Default is all families in Section 1. Stop if the CSV or
+# 3c. Decide which families to search. Default is all families in Section 1. Alternate names
+#     (e.g. Bv1 -> B) are converted first. Stop if the CSV or
 #     -Family names a family that has no pattern, so nothing is silently skipped.
+foreach ($row in $csvRows) { $k = $row.SKU.Trim().ToLower(); if ($FamilyAlias.ContainsKey($k)) { $row.SKU = $FamilyAlias[$k] } }
+$Family = @($Family | Where-Object { $_ } | ForEach-Object { $k = $_.Trim().ToLower(); if ($FamilyAlias.ContainsKey($k)) { $FamilyAlias[$k] } else { $_.Trim() } })
 if (-not $Family) { $Family = @($FamilyMap.Keys) }
 $unknown = @($Family) + @($csvRows | ForEach-Object { $_.SKU.Trim() }) | Sort-Object -Unique |
            Where-Object { $_ -and -not $FamilyMap.Contains($_) }
